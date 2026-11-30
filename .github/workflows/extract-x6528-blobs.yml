@@ -45,7 +45,7 @@ jobs:
         run: |
           set -euxo pipefail
           sudo apt-get update
-          sudo apt-get install -y curl file git git-lfs erofs-utils e2fsprogs android-sdk-libsparse-utils
+          sudo apt-get install -y curl file git git-lfs jq erofs-utils e2fsprogs android-sdk-libsparse-utils
           git lfs version
 
       - name: Download official super image
@@ -157,6 +157,15 @@ jobs:
           set -euo pipefail
           VENDOR="$PWD/work/vendor/infinix/X6528"
           cd "$VENDOR"
+
+          PRIVATE="$(curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY" | jq -r '.private')"
+          if [ "$PRIVATE" != "true" ]; then
+            echo "::error::The vendor repository is PUBLIC. Make it private before publishing proprietary blobs."
+            exit 1
+          fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
