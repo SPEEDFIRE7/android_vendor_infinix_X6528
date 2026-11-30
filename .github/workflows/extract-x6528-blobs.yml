@@ -1,117 +1,165 @@
-name: Extract X6528 Stock Blobs
+name: Extract X6528 Blobs and Build LineageOS 20
 
 on:
   workflow_dispatch:
     inputs:
       super_url:
-        description: "Direct URL to the official X6528 super.img"
+        description: "Direct download URL for the official X6528 super.img"
         required: true
         type: string
         default: "https://pixeldrain.com/api/file/9KKANnD5"
-      source_branch:
-        description: "X6528 device tree branch"
+      build_type:
+        description: "Build type"
         required: true
-        type: string
-        default: "lineage-20"
-      push_to_vendor:
-        description: "Commit extracted blobs to this private vendor repository"
+        type: choice
+        options:
+          - userdebug
+          - user
+          - eng
+        default: userdebug
+      clean_build:
+        description: "Run make clean before building"
         required: true
         type: boolean
-        default: true
+        default: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: x6528-stock-blob-extraction
+  group: x6528-extract-and-build
   cancel-in-progress: false
 
 jobs:
-  extract:
-    name: Extract and publish X6528 blobs
+  build:
+    name: Extract stock blobs and build ROM
     runs-on: namespace-profile-speed
-    timeout-minutes: 360
+    timeout-minutes: 720
 
     steps:
-      - name: Checkout vendor repository
-        uses: actions/checkout@v4
-        with:
-          ref: lineage-20
-          path: work/vendor/infinix/X6528
-          fetch-depth: 0
-          lfs: true
-
-      - name: Install extraction tools
+      - name: Install build and extraction dependencies
         run: |
           set -euxo pipefail
-          sudo apt-get update
-          sudo apt-get install -y curl file git git-lfs jq erofs-utils e2fsprogs android-sdk-libsparse-utils
-          git lfs version
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
+            git git-lfs gnupg gperf imagemagick lib32readline-dev lib32z1-dev \
+            liblz4-tool libncurses-dev libsdl1.2-dev libssl-dev libxml2 \
+            libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc \
+            zip zlib1g-dev python3 python3-pip openjdk-11-jdk repo pigz \
+            erofs-utils e2fsprogs android-sdk-libsparse-utils jq golang-go
+          git lfs install
 
-      - name: Download official super image
+      - name: Configure Git and ccache
+        run: |
+          set -euxo pipefail
+          git config --global user.name "SPEEDFIRE7"
+          git config --global user.email "monaabdou233@gmail.com"
+          git config --global color.ui false
+          mkdir -p "$HOME/.ccache"
+          ccache -M 50G
+          ccache -o compression=true
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+          echo "USE_CCACHE=1" >> "$GITHUB_ENV"
+          echo "CCACHE_EXEC=$(command -v ccache)" >> "$GITHUB_ENV"
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-lineage20-x6528-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-lineage20-x6528-${{ runner.os }}-
+
+      - name: Initialize LineageOS 20
+        run: |
+          set -euxo pipefail
+          mkdir -p "$HOME/android/lineage"
+          cd "$HOME/android/lineage"
+          repo init --depth=1 -u https://github.com/LineageOS/android.git -b lineage-20.0
+
+      - name: Add X6528 device tree manifest
+        run: |
+          set -euxo pipefail
+          mkdir -p "$HOME/android/lineage/.repo/local_manifests"
+          cat > "$HOME/android/lineage/.repo/local_manifests/x6528.xml" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <manifest>
+            <project name="SPEEDFIRE7/android_device_infinix_X6528"
+                     path="device/infinix/X6528"
+                     remote="github"
+                     revision="lineage-20" />
+          </manifest>
+          EOF
+
+      - name: Sync Android source
+        run: |
+          set -euo pipefail
+          cd "$HOME/android/lineage"
+          repo sync -c --no-clone-bundle --no-tags --optimized-fetch -j"$(nproc --all)" 2>&1 | tee /tmp/sync.log
+          test -f device/infinix/X6528/extract-files.sh
+          test -f tools/extract-utils/extract_utils.sh
+          test -f device/infinix/X6528/prebuilts/kernel
+
+      - name: Download official X6528 super image
         env:
           SUPER_URL: ${{ inputs.super_url }}
         run: |
           set -euo pipefail
-          mkdir -p downloads
+          mkdir -p "$HOME/android/downloads"
           curl -fL --retry 8 --retry-all-errors --retry-delay 5 \
             --connect-timeout 30 --max-time 0 \
-            "$SUPER_URL" -o downloads/super_X6528.img
-          test -s downloads/super_X6528.img
-          ls -lh downloads/super_X6528.img
-          file downloads/super_X6528.img
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.23"
+            "$SUPER_URL" -o "$HOME/android/downloads/super_X6528.img"
+          test -s "$HOME/android/downloads/super_X6528.img"
+          ls -lh "$HOME/android/downloads/super_X6528.img"
+          file "$HOME/android/downloads/super_X6528.img"
 
       - name: Build lpunpack
         run: |
           set -euxo pipefail
-          git clone --depth=1 https://github.com/soe1hom-arch/lpunpack-go.git tools/lpunpack-go
-          cd tools/lpunpack-go
-          go build -trimpath -ldflags="-s -w" -o ../../lpunpack .
-          cd ../..
-          ./lpunpack --help || true
+          git clone --depth=1 https://github.com/soe1hom-arch/lpunpack-go.git "$HOME/lpunpack-go"
+          cd "$HOME/lpunpack-go"
+          go build -trimpath -ldflags="-s -w" -o "$HOME/lpunpack" .
+          "$HOME/lpunpack" --help || true
 
       - name: Unpack super and extract partition filesystems
         run: |
           set -euo pipefail
-          mkdir -p work/dump work/partitions work/mountpoint
-          SUPER="$PWD/downloads/super_X6528.img"
+          TOP="$HOME/android/lineage"
+          SUPER="$HOME/android/downloads/super_X6528.img"
+          PARTS="$HOME/android/partitions"
+          DUMP="$HOME/android/stock_dump"
+          mkdir -p "$PARTS" "$DUMP" "$HOME/android/mountpoint"
+
           if file "$SUPER" | grep -qi "Android sparse image"; then
-            simg2img "$SUPER" downloads/super_X6528.raw.img
-            SUPER="$PWD/downloads/super_X6528.raw.img"
+            simg2img "$SUPER" "$HOME/android/downloads/super_X6528.raw.img"
+            SUPER="$HOME/android/downloads/super_X6528.raw.img"
           fi
-          ./lpunpack "$SUPER" work/partitions
+
+          "$HOME/lpunpack" "$SUPER" "$PARTS"
 
           for part in system system_ext vendor product odm vendor_dlkm; do
             image=""
-            if [ -f "work/partitions/${part}_a.img" ]; then
-              image="work/partitions/${part}_a.img"
-            elif [ -f "work/partitions/${part}.img" ]; then
-              image="work/partitions/${part}.img"
-            elif [ -f "work/partitions/${part}_b.img" ]; then
-              image="work/partitions/${part}_b.img"
-            fi
+            for candidate in "$PARTS/${part}_a.img" "$PARTS/${part}.img" "$PARTS/${part}_b.img"; do
+              if [ -f "$candidate" ]; then image="$candidate"; break; fi
+            done
 
             if [ -z "$image" ]; then
-              echo "::warning::Partition $part was not found in super.img"
+              echo "::warning::Partition $part is absent from super.img"
               continue
             fi
 
-            target="$PWD/work/dump/$part"
+            target="$DUMP/$part"
             mkdir -p "$target"
             kind="$(file -b "$image")"
-            echo "Extracting $part from $image ($kind)"
+            echo "Extracting $part: $kind"
 
             if echo "$kind" | grep -qi "EROFS"; then
               fsck.erofs --extract="$target" "$image"
             elif echo "$kind" | grep -qiE "ext[234] filesystem"; then
-              sudo mount -o loop,ro,noload "$image" work/mountpoint
-              sudo cp -a work/mountpoint/. "$target/"
-              sudo umount work/mountpoint
+              sudo mount -o loop,ro,noload "$image" "$HOME/android/mountpoint"
+              sudo cp -a "$HOME/android/mountpoint/." "$target/"
+              sudo umount "$HOME/android/mountpoint"
               sudo chown -R "$(id -u):$(id -g)" "$target"
             else
               echo "::error::Unsupported filesystem for $part: $kind"
@@ -119,82 +167,70 @@ jobs:
             fi
           done
 
-          echo "Extracted dump layout:"
-          du -sh work/dump/*
-          test -d work/dump/vendor
+          test -d "$DUMP/vendor"
+          echo "=== Extracted partition sizes ==="
+          du -sh "$DUMP"/*
 
-      - name: Fetch X6528 device tree and Lineage extract-utils
-        env:
-          SOURCE_BRANCH: ${{ inputs.source_branch }}
-        run: |
-          set -euxo pipefail
-          mkdir -p work/device/infinix work/tools
-          git clone --depth=1 --branch "$SOURCE_BRANCH" \
-            https://github.com/SPEEDFIRE7/android_device_infinix_X6528.git \
-            work/device/infinix/X6528
-          git clone --depth=1 --branch lineage-20.0 \
-            https://github.com/LineageOS/android_tools_extract-utils.git \
-            work/tools/extract-utils
-          test -f work/device/infinix/X6528/proprietary-files.txt
-          test -f work/tools/extract-utils/extract_utils.sh
-
-      - name: Extract proprietary blobs and regenerate vendor makefiles
+      - name: Extract fresh proprietary blobs locally
         run: |
           set -euo pipefail
-          cd work
-          bash device/infinix/X6528/extract-files.sh "$PWD/dump"
+          cd "$HOME/android/lineage"
+          rm -rf vendor/infinix/X6528
+          bash device/infinix/X6528/extract-files.sh "$HOME/android/stock_dump"
           test -d vendor/infinix/X6528/proprietary
-          echo "Blob summary:"
+          test -s vendor/infinix/X6528/Android.bp
+          test -s vendor/infinix/X6528/X6528-vendor.mk
+          echo "=== Fresh blob inventory ==="
           find vendor/infinix/X6528/proprietary -type f | wc -l
           du -sh vendor/infinix/X6528/proprietary
-          echo "Missing-file diagnostics from extractor are shown above."
+          echo "=== Vendor makefiles ==="
+          ls -lh vendor/infinix/X6528/
 
-      - name: Commit blobs to vendor repository
-        if: inputs.push_to_vendor
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Configure build
+        run: |
+          set -euxo pipefail
+          cd "$HOME/android/lineage"
+          source build/envsetup.sh
+          lunch lineage_X6528-${{ inputs.build_type }}
+
+      - name: Clean build if requested
+        if: inputs.clean_build
+        run: |
+          set -euxo pipefail
+          cd "$HOME/android/lineage"
+          source build/envsetup.sh
+          lunch lineage_X6528-${{ inputs.build_type }}
+          make clean
+
+      - name: Build LineageOS 20
         run: |
           set -euo pipefail
-          VENDOR="$PWD/work/vendor/infinix/X6528"
-          cd "$VENDOR"
+          cd "$HOME/android/lineage"
+          source build/envsetup.sh
+          lunch lineage_X6528-${{ inputs.build_type }}
+          make bacon -j"$(nproc --all)" 2>&1 | tee /tmp/build.log
+          find out/target/product/X6528 -maxdepth 1 -type f -name '*.zip' -print
+          test -n "$(find out/target/product/X6528 -maxdepth 1 -type f -name '*.zip' -print -quit)"
 
-          PRIVATE="$(curl -fsSL \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/$GITHUB_REPOSITORY" | jq -r '.private')"
-          if [ "$PRIVATE" != "true" ]; then
-            echo "::error::The vendor repository is PUBLIC. Make it private before publishing proprietary blobs."
-            exit 1
-          fi
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git lfs install --local
-          git lfs track "proprietary/**"
-
-          git add .gitattributes
-          git add Android.bp Android.mk BoardConfigVendor.mk X6528-vendor.mk
-          git add -f proprietary/
-
-          if git diff --cached --quiet; then
-            echo "No vendor blob changes detected."
-            exit 0
-          fi
-
-          echo "Files staged:"
-          git diff --cached --stat
-          git lfs status
-          git commit -m "Extract X6528 proprietary blobs from stock super image"
-          git push origin HEAD:lineage-20
-
-      - name: Upload extraction report
-        if: always()
+      - name: Upload ROM artifact only
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: X6528-blob-extraction-report
+          name: LineageOS-20-X6528-${{ github.run_number }}
           path: |
-            work/dump/
-            work/partitions/
-            work/vendor/infinix/X6528/proprietary-files.txt
+            ~/android/lineage/out/target/product/X6528/*.zip
+            ~/android/lineage/out/target/product/X6528/*.img
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: X6528-build-logs-${{ github.run_number }}
+          path: |
+            /tmp/sync.log
+            /tmp/build.log
           if-no-files-found: ignore
-          retention-days: 3
+          retention-days: 7
