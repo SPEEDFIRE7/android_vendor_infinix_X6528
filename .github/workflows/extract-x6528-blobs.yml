@@ -61,6 +61,11 @@ jobs:
           ls -lh downloads/super_X6528.img
           file downloads/super_X6528.img
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
       - name: Build lpunpack
         run: |
           set -euxo pipefail
@@ -137,7 +142,7 @@ jobs:
         run: |
           set -euo pipefail
           cd work
-          bash device/infinix/X6528/extract-files.sh --no-cleanup "$PWD/dump"
+          bash device/infinix/X6528/extract-files.sh "$PWD/dump"
           test -d vendor/infinix/X6528/proprietary
           echo "Blob summary:"
           find vendor/infinix/X6528/proprietary -type f | wc -l
