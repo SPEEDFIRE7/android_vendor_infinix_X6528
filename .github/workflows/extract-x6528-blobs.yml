@@ -1,0 +1,186 @@
+name: Extract X6528 Stock Blobs
+
+on:
+  workflow_dispatch:
+    inputs:
+      super_url:
+        description: "Direct URL to the official X6528 super.img"
+        required: true
+        type: string
+        default: "https://pixeldrain.com/api/file/9KKANnD5"
+      source_branch:
+        description: "X6528 device tree branch"
+        required: true
+        type: string
+        default: "lineage-20"
+      push_to_vendor:
+        description: "Commit extracted blobs to this private vendor repository"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: x6528-stock-blob-extraction
+  cancel-in-progress: false
+
+jobs:
+  extract:
+    name: Extract and publish X6528 blobs
+    runs-on: namespace-profile-speed
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout vendor repository
+        uses: actions/checkout@v4
+        with:
+          ref: lineage-20
+          path: work/vendor/infinix/X6528
+          fetch-depth: 0
+          lfs: true
+
+      - name: Install extraction tools
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y curl file git git-lfs erofs-utils e2fsprogs android-sdk-libsparse-utils
+          git lfs version
+
+      - name: Download official super image
+        env:
+          SUPER_URL: ${{ inputs.super_url }}
+        run: |
+          set -euo pipefail
+          mkdir -p downloads
+          curl -fL --retry 8 --retry-all-errors --retry-delay 5 \
+            --connect-timeout 30 --max-time 0 \
+            "$SUPER_URL" -o downloads/super_X6528.img
+          test -s downloads/super_X6528.img
+          ls -lh downloads/super_X6528.img
+          file downloads/super_X6528.img
+
+      - name: Build lpunpack
+        run: |
+          set -euxo pipefail
+          git clone --depth=1 https://github.com/soe1hom-arch/lpunpack-go.git tools/lpunpack-go
+          cd tools/lpunpack-go
+          go build -trimpath -ldflags="-s -w" -o ../../lpunpack .
+          cd ../..
+          ./lpunpack --help || true
+
+      - name: Unpack super and extract partition filesystems
+        run: |
+          set -euo pipefail
+          mkdir -p work/dump work/partitions work/mountpoint
+          SUPER="$PWD/downloads/super_X6528.img"
+          if file "$SUPER" | grep -qi "Android sparse image"; then
+            simg2img "$SUPER" downloads/super_X6528.raw.img
+            SUPER="$PWD/downloads/super_X6528.raw.img"
+          fi
+          ./lpunpack "$SUPER" work/partitions
+
+          for part in system system_ext vendor product odm vendor_dlkm; do
+            image=""
+            if [ -f "work/partitions/${part}_a.img" ]; then
+              image="work/partitions/${part}_a.img"
+            elif [ -f "work/partitions/${part}.img" ]; then
+              image="work/partitions/${part}.img"
+            elif [ -f "work/partitions/${part}_b.img" ]; then
+              image="work/partitions/${part}_b.img"
+            fi
+
+            if [ -z "$image" ]; then
+              echo "::warning::Partition $part was not found in super.img"
+              continue
+            fi
+
+            target="$PWD/work/dump/$part"
+            mkdir -p "$target"
+            kind="$(file -b "$image")"
+            echo "Extracting $part from $image ($kind)"
+
+            if echo "$kind" | grep -qi "EROFS"; then
+              fsck.erofs --extract="$target" "$image"
+            elif echo "$kind" | grep -qiE "ext[234] filesystem"; then
+              sudo mount -o loop,ro,noload "$image" work/mountpoint
+              sudo cp -a work/mountpoint/. "$target/"
+              sudo umount work/mountpoint
+              sudo chown -R "$(id -u):$(id -g)" "$target"
+            else
+              echo "::error::Unsupported filesystem for $part: $kind"
+              exit 1
+            fi
+          done
+
+          echo "Extracted dump layout:"
+          du -sh work/dump/*
+          test -d work/dump/vendor
+
+      - name: Fetch X6528 device tree and Lineage extract-utils
+        env:
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+        run: |
+          set -euxo pipefail
+          mkdir -p work/device/infinix work/tools
+          git clone --depth=1 --branch "$SOURCE_BRANCH" \
+            https://github.com/SPEEDFIRE7/android_device_infinix_X6528.git \
+            work/device/infinix/X6528
+          git clone --depth=1 --branch lineage-20 \
+            https://github.com/LineageOS/android_tools_extract-utils.git \
+            work/tools/extract-utils
+          test -f work/device/infinix/X6528/proprietary-files.txt
+          test -f work/tools/extract-utils/extract_utils.sh
+
+      - name: Extract proprietary blobs and regenerate vendor makefiles
+        run: |
+          set -euo pipefail
+          cd work
+          bash device/infinix/X6528/extract-files.sh --no-cleanup "$PWD/dump"
+          test -d vendor/infinix/X6528/proprietary
+          echo "Blob summary:"
+          find vendor/infinix/X6528/proprietary -type f | wc -l
+          du -sh vendor/infinix/X6528/proprietary
+          echo "Missing-file diagnostics from extractor are shown above."
+
+      - name: Commit blobs to vendor repository
+        if: inputs.push_to_vendor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VENDOR="$PWD/work/vendor/infinix/X6528"
+          cd "$VENDOR"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git lfs install --local
+          git lfs track "proprietary/**"
+
+          git add .gitattributes
+          git add Android.bp Android.mk BoardConfigVendor.mk X6528-vendor.mk
+          git add -f proprietary/
+
+          if git diff --cached --quiet; then
+            echo "No vendor blob changes detected."
+            exit 0
+          fi
+
+          echo "Files staged:"
+          git diff --cached --stat
+          git lfs status
+          git commit -m "Extract X6528 proprietary blobs from stock super image"
+          git push origin HEAD:lineage-20
+
+      - name: Upload extraction report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: X6528-blob-extraction-report
+          path: |
+            work/dump/
+            work/partitions/
+            work/vendor/infinix/X6528/proprietary-files.txt
+          if-no-files-found: ignore
+          retention-days: 3
