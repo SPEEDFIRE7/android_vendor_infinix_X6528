@@ -212,14 +212,21 @@ jobs:
           find out/target/product/X6528 -maxdepth 1 -type f -name '*.zip' -print
           test -n "$(find out/target/product/X6528 -maxdepth 1 -type f -name '*.zip' -print -quit)"
 
+      - name: Collect ROM artifacts
+        if: success()
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/x6528-rom-artifacts
+          cp -v "$HOME"/android/lineage/out/target/product/X6528/*.zip /tmp/x6528-rom-artifacts/
+          find "$HOME/android/lineage/out/target/product/X6528" -maxdepth 1 -type f -name '*.img' -exec cp -v {} /tmp/x6528-rom-artifacts/ \\; || true
+          ls -lh /tmp/x6528-rom-artifacts/
+
       - name: Upload ROM artifact only
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: LineageOS-20-X6528-${{ github.run_number }}
-          path: |
-            ~/android/lineage/out/target/product/X6528/*.zip
-            ~/android/lineage/out/target/product/X6528/*.img
+          path: /tmp/x6528-rom-artifacts/*
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
