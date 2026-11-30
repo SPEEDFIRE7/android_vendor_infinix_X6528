@@ -218,7 +218,7 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/x6528-rom-artifacts
           cp -v "$HOME"/android/lineage/out/target/product/X6528/*.zip /tmp/x6528-rom-artifacts/
-          find "$HOME/android/lineage/out/target/product/X6528" -maxdepth 1 -type f -name '*.img' -exec cp -v {} /tmp/x6528-rom-artifacts/ \\; || true
+          find "$HOME/android/lineage/out/target/product/X6528" -maxdepth 1 -type f -name '*.img' -exec cp -v {} /tmp/x6528-rom-artifacts/ \; || true
           ls -lh /tmp/x6528-rom-artifacts/
 
       - name: Upload ROM artifact only
