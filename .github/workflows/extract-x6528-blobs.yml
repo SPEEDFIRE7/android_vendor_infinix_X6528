@@ -132,7 +132,7 @@ jobs:
           git clone --depth=1 --branch "$SOURCE_BRANCH" \
             https://github.com/SPEEDFIRE7/android_device_infinix_X6528.git \
             work/device/infinix/X6528
-          git clone --depth=1 --branch lineage-20 \
+          git clone --depth=1 --branch lineage-20.0 \
             https://github.com/LineageOS/android_tools_extract-utils.git \
             work/tools/extract-utils
           test -f work/device/infinix/X6528/proprietary-files.txt
